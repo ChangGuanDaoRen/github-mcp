@@ -83,6 +83,13 @@ const fileOutputSchema = obj({
   source: str('数据来源：contents / raw'),
 }, ['type', 'path']);
 
+// GitHub REST API 2026-03-10 三种仓库列表接口的 type 允许值（互不相同）
+const AUTH_USER_REPO_TYPES = Object.freeze(['all', 'owner', 'public', 'private', 'member']);
+const USER_REPO_TYPES = Object.freeze(['all', 'owner', 'member']);
+const ORG_REPO_TYPES = Object.freeze(['all', 'public', 'private', 'forks', 'sources', 'member']);
+const OWNER_TYPE_VALUES = Object.freeze(['auto', 'user', 'organization']);
+const ALL_REPO_TYPE_VALUES = Object.freeze([...new Set([...AUTH_USER_REPO_TYPES, ...ORG_REPO_TYPES])]);
+
 const readAnnotations = Object.freeze({
   readOnlyHint: true,
   destructiveHint: false,
@@ -753,11 +760,21 @@ const TOOL_DEFS = [
     name: 'github_list_repos',
     kind: 'read',
     title: '仓库列表',
-    description: '列出仓库（分页）：不传 owner 时列出当前令牌可访问的仓库；传 owner 时列出该用户/组织的仓库。',
+    description: '列出仓库（分页）。不传 owner：GET /user/repos，列出当前令牌可访问仓库；未传 type 时默认 affiliation=owner,collaborator,organization_member，传 type 时不再同时发送 affiliation/visibility。传 owner：按 owner_type（默认 auto 通过 GET /users/{owner} 的 type 字段识别）选择接口——用户走 GET /users/{owner}/repos（type 只允许 all/owner/member），组织走 GET /orgs/{owner}/repos（type 允许 all/public/private/forks/sources/member）；owner_type 仅在指定 owner 时可用，自动识别失败时报错，不回退用户接口。',
     inputSchema: obj({
-      owner: str('可选：用户或组织名；省略表示当前用户的仓库'),
-      type: { type: 'string', enum: ['all', 'owner', 'public', 'private', 'member'], description: '仓库类型（仅不传 owner 时有效）' },
-      sort: { type: 'string', enum: ['created', 'updated', 'pushed', 'full_name'], description: '排序字段' },
+      owner: nonEmptyStr('可选：用户或组织名；省略表示当前认证用户的仓库'),
+      owner_type: {
+        type: 'string',
+        enum: [...OWNER_TYPE_VALUES],
+        default: 'auto',
+        description: '仅指定 owner 时可用：auto（默认，通过 /users/{owner} 的 type 识别）、user、organization；显式指定时不发识别请求',
+      },
+      type: {
+        type: 'string',
+        enum: [...ALL_REPO_TYPE_VALUES],
+        description: '仓库类型；可用值取决于接口：当前用户接口 all/owner/public/private/member；用户接口 all/owner/member；组织接口 all/public/private/forks/sources/member',
+      },
+      sort: { type: 'string', enum: ['created', 'updated', 'pushed', 'full_name'], description: '排序字段（不传则使用对应 GitHub 接口的默认排序）' },
       per_page: perPageSchema(),
       page: pageSchema,
     }),
@@ -766,16 +783,66 @@ const TOOL_DEFS = [
     run: async (gh, a, { signal }) => {
       const page = a.page ?? 1;
       const perPage = a.per_page ?? 30;
-      const query = { type: a.type, sort: a.sort, per_page: perPage, page };
-      let endpoint = '/user/repos';
-      if (a.owner !== undefined) {
-        const owner = validateOwner(a.owner);
-        endpoint = `/users/${encodeURIComponent(owner)}/repos`;
-      } else {
-        query.affiliation = 'owner,collaborator,organization_member';
+      const validateEndpointType = (allowed, endpointLabel) => {
+        if (a.type === undefined) return undefined;
+        if (!allowed.includes(a.type)) {
+          throw invalidArg(`type=${a.type} 不适用于 ${endpointLabel}（允许：${allowed.join(', ')}）`);
+        }
+        return a.type;
+      };
+      const fetchRepos = async (endpoint, query) => {
+        const { data, pagination } = await getPage(gh, endpoint, {
+          query, page, per_page: perPage, signal, responseType: 'json',
+        });
+        return { items: (Array.isArray(data) ? data : []).map(normalizeRepo), pagination };
+      };
+
+      if (a.owner === undefined) {
+        if (a.owner_type !== undefined) throw invalidArg('owner_type 只能在指定 owner 时使用');
+        const type = validateEndpointType(AUTH_USER_REPO_TYPES, '/user/repos');
+        const query = { sort: a.sort, per_page: perPage, page };
+        if (type === undefined) query.affiliation = 'owner,collaborator,organization_member';
+        else query.type = type; // type 与 affiliation/visibility 互斥，指定 type 时不得再发送 affiliation
+        return fetchRepos('/user/repos', query);
       }
-      const { data, pagination } = await getPage(gh, endpoint, { query, page, per_page: perPage, signal, responseType: 'json' });
-      return { items: (Array.isArray(data) ? data : []).map(normalizeRepo), pagination };
+
+      const owner = validateOwner(a.owner);
+      const ownerType = a.owner_type ?? 'auto';
+      if (!OWNER_TYPE_VALUES.includes(ownerType)) throw invalidArg('owner_type 必须是 auto / user / organization 之一');
+      let resolvedType = ownerType;
+      if (resolvedType === 'auto') {
+        let profile;
+        try {
+          profile = await gh.request('GET', `/users/${encodeURIComponent(owner)}`, { signal });
+        } catch (cause) {
+          if (cause instanceof GitHubError && cause.status === 404) {
+            throw new GitHubError(`GITHUB_OWNER_NOT_FOUND: 无法识别 owner ${owner} 的类型：GitHub 用户/组织不存在（可显式传 owner_type 跳过自动识别）`, {
+              code: 'GITHUB_OWNER_NOT_FOUND', status: 404, requestId: cause.requestId,
+            });
+          }
+          throw cause;
+        }
+        const githubType = typeof profile?.type === 'string' ? profile.type.toLowerCase() : '';
+        if (githubType === 'user') resolvedType = 'user';
+        else if (githubType === 'organization') resolvedType = 'organization';
+        else {
+          throw new GitHubError(
+            `GITHUB_OWNER_TYPE_UNKNOWN: 无法识别 owner ${owner} 的类型（GitHub 返回 type=${profile?.type ?? '缺失'}）；请显式传 owner_type=user 或 organization`,
+            { code: 'GITHUB_OWNER_TYPE_UNKNOWN', details: { owner, github_type: profile?.type ?? null } },
+          );
+        }
+      }
+
+      if (resolvedType === 'user') {
+        const type = validateEndpointType(USER_REPO_TYPES, '/users/{username}/repos');
+        return fetchRepos(`/users/${encodeURIComponent(owner)}/repos`, {
+          type, sort: a.sort, per_page: perPage, page,
+        });
+      }
+      const type = validateEndpointType(ORG_REPO_TYPES, '/orgs/{org}/repos');
+      return fetchRepos(`/orgs/${encodeURIComponent(owner)}/repos`, {
+        type, sort: a.sort, per_page: perPage, page,
+      });
     },
   },
   {

@@ -359,8 +359,6 @@ test('搜索与列表：结构化输出、分页字段与参数', async () => {
     if (endpoint === '/search/code') return { total_count: 2, incomplete_results: false, items: [{ name: 'a.js', path: 'src/a.js', sha: 's', html_url: 'h', repository: { full_name: 'o/r', html_url: 'hr' } }] };
     if (endpoint === '/search/issues') return { total_count: 1, incomplete_results: true, items: [{ number: 3, title: 'bug', state: 'open', repository_url: 'https://api.github.com/repos/o/r' }] };
     if (endpoint === '/search/repositories') return { __meta: true, data: { total_count: 1, incomplete_results: false, items: [{ full_name: 'o/r', default_branch: 'main', private: false }] }, meta: meta(true, 2) };
-    if (endpoint === '/user/repos') return page([{ full_name: 'o/r', permissions: { push: true, pull: true }, visibility: 'private' }]);
-    if (endpoint === '/users/org/repos') return page([{ full_name: 'org/r', default_branch: 'main' }]);
     if (endpoint.endsWith('/issues')) return page([{ number: 1, title: 'i' }]);
     if (endpoint.endsWith('/pulls')) return page([{ number: 2, title: 'p', head: { ref: 'f' } }]);
     if (endpoint.endsWith('/commits')) return page([{ sha: 'c1', commit: { message: 'm' } }]);
@@ -383,13 +381,6 @@ test('搜索与列表：结构化输出、分页字段与参数', async () => {
   assert.equal(repos.pagination.next_page, 2);
   assert.equal(repos.items[0].full_name, 'o/r');
 
-  const myRepos = await run(gh, 'github_list_repos', {}, { readonly: true });
-  assert.equal(myRepos.items[0].visibility, 'private');
-  assert.equal(myRepos.items[0].permissions.push, true);
-  const ownerRepos = await run(gh, 'github_list_repos', { owner: 'org', type: 'public', sort: 'updated' }, { readonly: true });
-  assert.ok(ownerRepos.items);
-  assert.equal(calls.find((c) => c.endpoint === '/users/org/repos').query.type, 'public');
-
   const issues = await run(gh, 'github_list_issues', { owner: 'o', repo: 'r', state: 'closed', labels: 'bug', per_page: 2 }, { readonly: true });
   assert.equal(issues.items[0].title, 'i');
   assert.equal(calls.find((c) => c.endpoint.endsWith('/repos/o/r/issues')).query.state, 'closed');
@@ -407,6 +398,162 @@ test('搜索与列表：结构化输出、分页字段与参数', async () => {
   assert.equal(commits.items[0].message, 'm');
   const branches = await run(gh, 'github_list_branches', { owner: 'o', repo: 'r' }, { readonly: true });
   assert.equal(branches.items[0].protected, true);
+});
+
+test('github_list_repos：当前用户/用户/组织路由、owner_type 与参数约束', async () => {
+  const { gh, calls } = makeGh(({ endpoint }) => {
+    if (endpoint === '/user/repos') {
+      return { __meta: true, data: [{ full_name: 'me/r', permissions: { push: true, pull: true }, visibility: 'private' }], meta: meta(true, 3) };
+    }
+    if (endpoint === '/users/alice') return { login: 'alice', type: 'User' };
+    if (endpoint === '/users/acme') return { login: 'acme', type: 'Organization' };
+    if (endpoint === '/users/bot') return { login: 'bot', type: 'Bot' };
+    if (endpoint === '/users/missing') throw new GitHubError('GITHUB_HTTP_404: Not Found', { code: 'GITHUB_HTTP_404', status: 404 });
+    if (endpoint === '/users/alice/repos') {
+      return { __meta: true, data: [{ full_name: 'alice/r', default_branch: 'main' }], meta: meta(true, 2) };
+    }
+    if (endpoint === '/orgs/acme/repos') {
+      return { __meta: true, data: [{ full_name: 'acme/r', default_branch: 'main', visibility: 'private' }], meta: meta(false, null) };
+    }
+    throw new Error(`unexpected ${endpoint}`);
+  });
+
+  // 1) 不传 owner、不传 type：/user/repos + 默认 affiliation，保留结构化分页
+  const mine = await run(gh, 'github_list_repos', {}, { readonly: true });
+  let c = calls.at(-1);
+  assert.equal(c.endpoint, '/user/repos');
+  assert.equal(c.query.affiliation, 'owner,collaborator,organization_member');
+  assert.equal(c.query.type, undefined);
+  assert.equal(c.query.visibility, undefined);
+  assert.equal(c.query.sort, undefined);
+  assert.equal(c.query.per_page, 30);
+  assert.equal(c.query.page, 1);
+  assert.equal(mine.items[0].visibility, 'private');
+  assert.equal(mine.items[0].permissions.push, true);
+  assert.deepEqual(mine.pagination, { page: 1, per_page: 30, has_next: true, next_page: 3, complete: false });
+
+  // 2) 不传 owner、传 type：/user/repos，不再发送互斥的 affiliation/visibility
+  const pub = await run(gh, 'github_list_repos', { type: 'public', sort: 'updated', per_page: 5, page: 2 }, { readonly: true });
+  c = calls.at(-1);
+  assert.equal(c.endpoint, '/user/repos');
+  assert.equal(c.query.type, 'public');
+  assert.equal(c.query.affiliation, undefined);
+  assert.equal(c.query.visibility, undefined);
+  assert.equal(c.query.sort, 'updated');
+  assert.equal(c.query.per_page, 5);
+  assert.equal(c.query.page, 2);
+  assert.equal(pub.pagination.page, 2);
+  assert.equal(pub.pagination.per_page, 5);
+  assert.equal(pub.pagination.next_page, 3);
+
+  // 3) 不传 owner 的非法组合：owner_type 不允许；接口不支持的 type 在请求前拒绝
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner_type: 'auto' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner_type: 'user' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { type: 'forks' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { type: 'sources' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { type: 'bogus' });
+
+  // 4) 显式 user owner：不发身份识别请求，走 /users/{owner}/repos，类型只允许 all/owner/member
+  let before = calls.length;
+  const userRepos = await run(gh, 'github_list_repos', { owner: 'alice', owner_type: 'user' }, { readonly: true });
+  assert.equal(calls.length, before + 1);
+  c = calls.at(-1);
+  assert.equal(c.endpoint, '/users/alice/repos');
+  assert.equal(c.query.type, undefined);
+  assert.equal(c.query.affiliation, undefined);
+  assert.equal(c.query.visibility, undefined);
+  assert.equal(c.query.per_page, 30);
+  assert.equal(c.query.page, 1);
+  assert.equal(userRepos.items[0].full_name, 'alice/r');
+  assert.equal(userRepos.pagination.next_page, 2);
+
+  before = calls.length;
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner: 'alice', owner_type: 'user', type: 'public' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner: 'alice', owner_type: 'user', type: 'private' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner: 'alice', owner_type: 'user', type: 'forks' });
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner: 'alice', owner_type: 'user', type: 'sources' });
+  assert.equal(calls.length, before);
+
+  before = calls.length;
+  await run(gh, 'github_list_repos', { owner: 'alice', owner_type: 'user', type: 'member', sort: 'pushed', per_page: 10, page: 2 }, { readonly: true });
+  assert.equal(calls.length, before + 1);
+  c = calls.at(-1);
+  assert.equal(c.endpoint, '/users/alice/repos');
+  assert.equal(c.query.type, 'member');
+  assert.equal(c.query.sort, 'pushed');
+  assert.equal(c.query.per_page, 10);
+  assert.equal(c.query.page, 2);
+
+  // 5) 显式 organization owner：走 /orgs/{owner}/repos，允许组织专属 type
+  before = calls.length;
+  const orgRepos = await run(gh, 'github_list_repos', { owner: 'acme', owner_type: 'organization', type: 'forks', sort: 'updated', per_page: 10, page: 2 }, { readonly: true });
+  assert.equal(calls.length, before + 1);
+  c = calls.at(-1);
+  assert.equal(c.endpoint, '/orgs/acme/repos');
+  assert.equal(c.query.type, 'forks');
+  assert.equal(c.query.sort, 'updated');
+  assert.equal(c.query.per_page, 10);
+  assert.equal(c.query.page, 2);
+  assert.equal(c.query.affiliation, undefined);
+  assert.equal(orgRepos.items[0].full_name, 'acme/r');
+  assert.equal(orgRepos.pagination.complete, true);
+
+  before = calls.length;
+  for (const t of ['all', 'public', 'private', 'sources', 'member']) {
+    await run(gh, 'github_list_repos', { owner: 'acme', owner_type: 'organization', type: t }, { readonly: true });
+    assert.equal(calls.at(-1).endpoint, '/orgs/acme/repos');
+    assert.equal(calls.at(-1).query.type, t);
+  }
+  assert.equal(calls.length, before + 5);
+  before = calls.length;
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner: 'acme', owner_type: 'organization', type: 'owner' });
+  assert.equal(calls.length, before);
+
+  // 6) auto：先查 /users/{owner} 公开资料，再按 type 选择 endpoint
+  before = calls.length;
+  const autoUser = await run(gh, 'github_list_repos', { owner: 'alice' }, { readonly: true });
+  let seq = calls.slice(before);
+  assert.deepEqual(seq.map((x) => x.endpoint), ['/users/alice', '/users/alice/repos']);
+  assert.equal(autoUser.items[0].full_name, 'alice/r');
+
+  before = calls.length;
+  const autoOrg = await run(gh, 'github_list_repos', { owner: 'acme' }, { readonly: true });
+  seq = calls.slice(before);
+  assert.deepEqual(seq.map((x) => x.endpoint), ['/users/acme', '/orgs/acme/repos']);
+  assert.equal(autoOrg.items[0].full_name, 'acme/r');
+
+  before = calls.length;
+  await run(gh, 'github_list_repos', { owner: 'acme', type: 'sources' }, { readonly: true });
+  seq = calls.slice(before);
+  assert.deepEqual(seq.map((x) => x.endpoint), ['/users/acme', '/orgs/acme/repos']);
+  assert.equal(seq[1].query.type, 'sources');
+
+  // auto 识别为用户后，组织专属 type 在列表请求前被拒绝（只发了身份识别请求）
+  before = calls.length;
+  await assert.rejects(
+    () => run(gh, 'github_list_repos', { owner: 'alice', type: 'public' }, { readonly: true }),
+    (e) => e.code === 'INVALID_ARGUMENT',
+  );
+  seq = calls.slice(before);
+  assert.deepEqual(seq.map((x) => x.endpoint), ['/users/alice']);
+
+  // 自动识别失败：不回退到用户接口，给出清晰错误
+  before = calls.length;
+  await assert.rejects(
+    () => run(gh, 'github_list_repos', { owner: 'bot' }, { readonly: true }),
+    (e) => e.code === 'GITHUB_OWNER_TYPE_UNKNOWN' && /owner_type/.test(e.message),
+  );
+  assert.deepEqual(calls.slice(before).map((x) => x.endpoint), ['/users/bot']);
+
+  before = calls.length;
+  await assert.rejects(
+    () => run(gh, 'github_list_repos', { owner: 'missing' }, { readonly: true }),
+    (e) => e.code === 'GITHUB_OWNER_NOT_FOUND' && e.status === 404,
+  );
+  assert.deepEqual(calls.slice(before).map((x) => x.endpoint), ['/users/missing']);
+
+  // owner_type 非法枚举在 Schema 层拒绝
+  await rejectInvalid(gh, calls, 'github_list_repos', { owner: 'alice', owner_type: 'team' });
 });
 
 test('CI/Actions：workflow runs、run 详情、jobs（失败 job）、logs、artifacts（readable）', async () => {
