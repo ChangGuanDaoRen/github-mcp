@@ -20,7 +20,7 @@ github-mcp/
 │   ├── github-client.test.mjs   # 客户端/Vault/HTTP/限流/并发/分页单元测试
 │   ├── tools.test.mjs           # 工具校验、文件、Git、PR、Actions、保护规则、写操作测试
 │   └── mcp-server.test.mjs      # 真实 stdio 跨进程 + 本地模拟 GitHub HTTP 服务测试
-├── .github/workflows/test.yml   # CI（npm ci + npm test，Node 20.11 / 24 / 26）
+├── .github/workflows/test.yml   # CI（npm ci + npm test，Node 22 / 24 / 26）
 ├── package.json
 ├── package-lock.json
 └── README.md
@@ -30,9 +30,10 @@ github-mcp/
 
 ## Node 兼容范围
 
-- `package.json` 声明 `engines.node >= 20.11.0`：官方 MCP SDK v2 要求 Node >= 20，测试使用 `import.meta.dirname`（Node 20.11 起可用）。
-- CI 矩阵：`20.11.0`（最低支持）、`24`（当前 LTS 线）、`26`（用户实际环境 Node 26 线）。
+- `package.json` 声明 `engines.node >= 22`（Node 20 已结束生命周期支持，不再作为正式支持范围）。
+- CI 矩阵：`22`（最低支持）、`24`、`26`（用户实际环境 Node 26 线）。
 - 本机实测：Node `v26.13.1`。
+- 不因 Node 版本调整而更换 MCP SDK 或升级无关依赖（仍为官方 MCP SDK v2 `2.5.0`）。
 
 ## Token Vault 配置
 
@@ -135,7 +136,7 @@ stdin/stdout 为 MCP stdio 协议；stdout 只输出协议消息，日志/错误
 | 工具 | 权限 | 用途 |
 |---|---|---|
 | `github_get_repo` | 读 | 仓库元数据：默认分支、可见性、`permissions`（当前令牌在该仓库的权限）、合并策略等 |
-| `github_list_repos` | 读 | 分页仓库列表（当前用户或指定 owner） |
+| `github_list_repos` | 读 | 分页仓库列表（当前认证用户、指定用户或组织；路由与 `type` 规则见下） |
 | `github_list_issues` | 读 | 分页 issue 列表（含 PR，可用 `is_pull_request` 区分） |
 | `github_get_issue` | 读 | issue 详情；`include_comments=true` 时按 `comments_page`/`comments_per_page`（默认每页 100）返回一页评论及分页信息，不声称一次返回全部评论 |
 | `github_list_pull_requests` | 读 | 分页 PR 列表（`head` 支持 `user:ref` 或分支名，`base` 为分支名） |
@@ -143,6 +144,20 @@ stdin/stdout 为 MCP stdio 协议；stdout 只输出协议消息，日志/错误
 | `github_search_code` | 读 | 代码搜索（结构化结果 + 分页） |
 | `github_search_repositories` | 读 | 仓库搜索（结构化结果 + 分页） |
 | `github_search_issues` | 读 | issue/PR 搜索（结构化结果 + 分页） |
+
+**`github_list_repos` 路由与参数规则（GitHub API 2026-03-10）**
+
+| 场景 | endpoint | 允许的 `type` | 参数与默认行为 |
+|---|---|---|---|
+| 未指定 `owner` | `GET /user/repos` | `all` / `owner` / `public` / `private` / `member` | 未传 `type` 时附加 `affiliation=owner,collaborator,organization_member`；传 `type` 时**不再**发送 `affiliation`（也不发送 `visibility`），避免与 GitHub 约束冲突（`type` 与 `visibility`/`affiliation` 同时使用会 422）。`owner_type` 不允许使用 |
+| `owner_type=user`（或 `auto` 识别为 User） | `GET /users/{owner}/repos` | `all` / `owner` / `member` | 用户接口的默认 `type` 为 `owner`（未传时省略，由 GitHub 取默认） |
+| `owner_type=organization`（或 `auto` 识别为 Organization） | `GET /orgs/{owner}/repos` | `all` / `public` / `private` / `forks` / `sources` / `member` | 支持组织专属 `forks` / `sources`；`owner` 不适用于组织接口 |
+
+- `owner_type` 可选值 `auto`（默认）/ `user` / `organization`，**只能在指定 `owner` 时使用**；未指定 `owner` 却传 `owner_type` 会在本地返回 `INVALID_ARGUMENT`。
+- `owner_type=auto` 时先调用 `GET /users/{owner}` 读取公开资料中的 `type` 字段：`User` 走用户接口，`Organization` 走组织接口；显式 `owner_type=user` 或 `organization` 时不发识别请求。
+- 自动识别失败不会回退到用户接口：GitHub 用户/组织不存在返回 `GITHUB_OWNER_NOT_FOUND`；`type` 缺失/无法识别返回 `GITHUB_OWNER_TYPE_UNKNOWN`，并提示可显式传 `owner_type` 跳过识别。
+- 接口专属 `type` 在对应列表请求发出前按上表校验：例如用户接口传 `public`/`private`/`forks`/`sources`、组织接口传 `owner`、`/user/repos` 传 `forks`/`sources`，均返回 `INVALID_ARGUMENT`，不发送仓库列表请求。`owner_type=auto` 且需要识别时，会先发一次公开资料识别请求，再在本地拒绝不适用的 `type`。
+- 本工具不暴露 `visibility` 与 `affiliation` 输入参数；二者的互斥由内部默认逻辑保证。`sort`、`per_page`、`page` 与统一分页 `{items, pagination}` 返回格式保持不变。
 
 ### 文件与 Git 数据
 
@@ -283,10 +298,10 @@ npm test
 
 测试不访问真实 GitHub 账户、不使用真实 PAT、不读取真实 vault：
 - 本地模拟 GitHub HTTP Server + 临时 Vault + 真实 stdio MCP 子进程（SDK v2 Client）。
-- 覆盖范围：Vault 错误分类/符号链接（Windows 非管理员无权限创建符号链接时用 lstat 模拟覆盖同一检查分支）/脱敏/令牌轮换；HTTP 正常 JSON、非 JSON、204、空响应、4xx/5xx、超时（连接/响应体读取）、取消、网络错误、响应过大、非法配置；限流 primary/secondary/Retry-After/GET 重试/写不重试；进程内并发与写节流；分页 Link 与 next_page；路径穿越/非法路径/非法 ref/空 Token/只读拦截；文件文本/空文件/二进制/大文件 raw/>100MB/目录 1000 项截断/Git Tree truncated；>100 评论与 >100 PR 文件分页；Git/PR/Actions/保护规则新工具；写 Issue/PR/分支/空文件/UTF-8/Base64/自动与显式 sha/冲突 409 不重试/写超时 outcome_unknown；MCP 工具注册、Schema、annotations、outputSchema、structuredContent、请求取消、stdio 生命周期与 stdout/stderr 隔离。
-- 当前本机（Node 26.13.1）：`npm test` 45 通过 / 0 失败 / 0 跳过。
+- 覆盖范围：Vault 错误分类/符号链接（Windows 非管理员无权限创建符号链接时用 lstat 模拟覆盖同一检查分支）/脱敏/令牌轮换；HTTP 正常 JSON、非 JSON、204、空响应、4xx/5xx、超时（连接/响应体读取）、取消、网络错误、响应过大、非法配置；限流 primary/secondary/Retry-After/GET 重试/写不重试；进程内并发与写节流；分页 Link 与 next_page；路径穿越/非法路径/非法 ref/空 Token/只读拦截；文件文本/空文件/二进制/大文件 raw/>100MB/目录 1000 项截断/Git Tree truncated；>100 评论与 >100 PR 文件分页；Git/PR/Actions/保护规则新工具；写 Issue/PR/分支/空文件/UTF-8/Base64/自动与显式 sha/冲突 409 不重试/写超时 outcome_unknown/在途写请求取消 outcome_unknown；`github_list_repos` 当前用户/用户/组织路由、owner_type 自动识别与失败报错、接口专属 type 校验；MCP 工具注册、Schema、annotations、outputSchema、structuredContent、请求取消（经 `ctx.mcpReq.signal` 传递并在 mock HTTP 服务端观察到连接关闭）、stdio 生命周期与 stdout/stderr 隔离。
+- 当前本机（Node 26.13.1）：`npm test` 47 通过 / 0 失败 / 0 跳过。
 
-CI：`.github/workflows/test.yml` 在 push/pull_request 时用 `npm ci` + `npm test`，矩阵 `20.11.0` / `24` / `26`，权限仅 `contents: read`，不访问真实 GitHub/Vault，不执行发布部署。
+CI：`.github/workflows/test.yml` 在 push/pull_request 时用 `npm ci` + `npm test`，矩阵 `22` / `24` / `26`，权限仅 `contents: read`，不访问真实 GitHub/Vault，不执行发布部署。
 
 ## 尚未实现 / 明确边界
 
