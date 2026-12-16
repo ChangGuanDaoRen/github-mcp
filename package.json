@@ -1,9 +1,12 @@
 {
   "name": "github-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "多 agent 共用的 GitHub MCP Server（stdio，官方 MCP SDK v2）；令牌只从 C:/my/key/vault.json 读取",
+  "engines": {
+    "node": ">=20.11.0"
+  },
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test"
