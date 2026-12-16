@@ -161,6 +161,10 @@ test('stdio MCP：默认只读、工具 Schema/注解/outputSchema、structuredC
   const vaultPath = tempVault({ env: { GITHUB_MCP_TOKEN: FAKE_TOKEN } });
   const { client, stderr } = await connectServer({ vaultPath, apiBase: mock.base });
 
+  assert.match(client.getInstructions(), /github-mcp/);
+  assert.match(client.getInstructions(), /2026-03-10/);
+  assert.match(client.getInstructions(), /outcome_unknown/);
+  assert.match(client.getInstructions(), /不支持/);
   const listed = await client.listTools();
   const tools = listed.tools;
   const names = tools.map((t) => t.name);

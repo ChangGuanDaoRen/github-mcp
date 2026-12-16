@@ -8,6 +8,10 @@
 - 结构化、分页明确、脱敏的结果输出
 - 默认只读的多 agent 权限边界；写模式由各 agent 启动配置显式开启
 
+## 服务自述（initialize.instructions）
+
+MCP `initialize` 返回简短的 `instructions`（服务身份、只读审计/写操作分类、默认只读与写开关、`list_repos` 路由、API 版本、写结果 `outcome_unknown` 语义、不支持的能力），不复制本 README，也不承担全局规则下发或授权。Host 应把它当服务说明；只读/审批/暴露仍由 Host 本地策略决定，远程注解只是提示。
+
 ## 架构与目录职责
 
 ```text
