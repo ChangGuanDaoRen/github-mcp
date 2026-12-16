@@ -1,0 +1,17 @@
+{
+  "name": "github-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "多 agent 共用的 GitHub MCP Server（stdio，官方 MCP SDK v2）；令牌只从 C:/my/key/vault.json 读取",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0"
+  }
+}
