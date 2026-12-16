@@ -34,7 +34,7 @@ export function createGitHubMcpServer({ gh = createGitHubClient(), readonly = is
     const name = request?.params?.name;
     const args = request?.params?.arguments ?? {};
     try {
-      const value = await callTool(gh, name, args, { readonly, signal: ctx?.signal ?? null });
+      const value = await callTool(gh, name, args, { readonly, signal: ctx?.mcpReq?.signal ?? null });
       const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
       const isObject = value !== null && typeof value === 'object' && !Array.isArray(value);
       return {

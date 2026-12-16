@@ -488,7 +488,8 @@ export function createGitHubClient({
     if (signal?.aborted) {
       throw new GitHubError('GITHUB_REQUEST_ABORTED: 请求已取消（未发送）', {
         code: 'GITHUB_REQUEST_ABORTED',
-        outcome: write ? 'failed' : null,
+        // 写请求即使本地判定未发送也按保守语义返回 outcome_unknown，避免调用方误判远端状态
+        outcome: write ? 'outcome_unknown' : null,
         reason: 'aborted',
       });
     }

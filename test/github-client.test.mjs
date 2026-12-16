@@ -338,6 +338,35 @@ test('HTTP：请求取消、响应体读取失败、网络错误区分且脱敏'
   });
 });
 
+test('在途写请求取消：GITHUB_REQUEST_ABORTED 且 outcome_unknown（本地取消不代表远端回滚）', async () => {
+  const vault = tempVault({ env: { GITHUB_MCP_TOKEN: FAKE_TOKEN } });
+  const { fetchImpl, calls } = fakeFetch(({ signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  }));
+  const gh = client(vault.file, fetchImpl, { timeoutMs: 5000 });
+  const controller = new AbortController();
+  const pending = gh.request('POST', '/repos/o/r/issues', { body: { title: 'x' }, signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  controller.abort();
+  await assert.rejects(() => pending, (e) => {
+    assert.equal(e.code, 'GITHUB_REQUEST_ABORTED');
+    assert.equal(e.outcome, 'outcome_unknown');
+    return true;
+  });
+  assert.equal(calls.length, 1);
+
+  // 已取消的信号在发请求前传入：同样按写请求保守返回 outcome_unknown，不发送 HTTP 请求
+  const pre = new AbortController();
+  pre.abort();
+  const before = calls.length;
+  await assert.rejects(() => gh.request('PUT', '/repos/o/r/contents/a.txt', { body: { message: 'm', content: '' }, signal: pre.signal }), (e) => {
+    assert.equal(e.code, 'GITHUB_REQUEST_ABORTED');
+    assert.equal(e.outcome, 'outcome_unknown');
+    return true;
+  });
+  assert.equal(calls.length, before);
+});
+
 test('HTTP：超大响应触发 GITHUB_RESPONSE_TOO_LARGE 内存保护', async () => {
   const vault = tempVault({ env: { GITHUB_MCP_TOKEN: FAKE_TOKEN } });
   const { fetchImpl } = fakeFetch(() => ({ body: '0123456789abcdef' }));

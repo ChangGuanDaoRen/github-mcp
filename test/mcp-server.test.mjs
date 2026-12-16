@@ -30,6 +30,7 @@ function tempVault(content) {
 
 async function startMockGitHub() {
   const requests = [];
+  const slowRequests = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const entry = {
@@ -58,9 +59,21 @@ async function startMockGitHub() {
         return send(401, { message: `Bad credentials for ${req.headers.authorization} (${FAKE_TOKEN})` });
       }
       if (req.method === 'GET' && url.pathname === '/repos/slow/repo') {
-        const timer = setTimeout(() => send(200, { full_name: 'slow/repo', default_branch: 'main' }), 800);
+        const rec = { startedAt: Date.now(), closed: false, aborted: false, responded: false, closedAt: null };
+        slowRequests.push(rec);
+        const timer = setTimeout(() => {
+          rec.responded = true;
+          send(200, { full_name: 'slow/repo', default_branch: 'main' });
+        }, 2000);
         timer.unref?.();
-        res.on('close', () => clearTimeout(timer));
+        const markClosed = () => {
+          if (rec.responded) return;
+          rec.closed = true;
+          if (rec.closedAt === null) rec.closedAt = Date.now();
+          clearTimeout(timer);
+        };
+        req.on('aborted', () => { rec.aborted = true; markClosed(); });
+        res.on('close', markClosed);
         return;
       }
       if (req.method === 'GET' && url.pathname === '/repos/o/r/issues') {
@@ -100,7 +113,7 @@ async function startMockGitHub() {
     server.closeAllConnections?.();
     server.close(resolve);
   }));
-  return { base: `http://127.0.0.1:${server.address().port}`, requests };
+  return { base: `http://127.0.0.1:${server.address().port}`, requests, slowRequests };
 }
 
 async function connectServer({ vaultPath, apiBase, readonly, envExtra = {} } = {}) {
@@ -127,6 +140,15 @@ async function connectServer({ vaultPath, apiBase, readonly, envExtra = {} } = {
     try { await client.close(); } catch { /* ignore */ }
   });
   return { client, transport, stderr: () => Buffer.concat(stderrChunks).toString('utf8') };
+}
+
+async function waitUntil(predicate, timeoutMs = 2000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
 }
 
 function jsonOf(result) {
@@ -260,7 +282,7 @@ test('stdio MCP：写请求超时返回 outcome_unknown，且不会自动重试�
   assert.equal(posts.length, 1, '写请求超时不得重试');
 });
 
-test('stdio MCP：请求取消（callTool signal）中止进行中的 HTTP 请求，后续调用仍正常', async () => {
+test('stdio MCP：请求取消（ctx.mcpReq.signal）真正中止底层 HTTP 请求，后续调用仍正常', async () => {
   const mock = await startMockGitHub();
   const vaultPath = tempVault({ env: { GITHUB_MCP_TOKEN: FAKE_TOKEN } });
   const { client } = await connectServer({ vaultPath, apiBase: mock.base });
@@ -269,11 +291,20 @@ test('stdio MCP：请求取消（callTool signal）中止进行中的 HTTP 请�
     { name: 'github_get_repo', arguments: { owner: 'slow', repo: 'repo' } },
     { signal: controller.signal, timeout: 5000 },
   );
-  setTimeout(() => controller.abort(), 60);
+  // 先确认 mock HTTP 服务端已收到请求，再取消，避免只是测到客户端本地拒绝
+  const reached = await waitUntil(() => mock.slowRequests.length === 1, 2000);
+  assert.equal(reached, true, 'mock GitHub 服务端未收到慢请求');
+  const rec = mock.slowRequests[0];
+  controller.abort();
   await assert.rejects(() => pending, (err) => {
-    assert.ok(err, '应因取消而失败');
+    assert.ok(err, '客户端调用应因取消而拒绝');
     return true;
   });
+  const closed = await waitUntil(() => rec.closed || rec.aborted, 1000);
+  assert.equal(closed, true, '服务端未观察到请求被 abort 或连接关闭：底层 HTTP 请求可能仍在等待');
+  assert.equal(rec.responded, false, '取消后服务端不应再返回完整延迟响应');
+  assert.ok(rec.closedAt !== null && rec.closedAt - rec.startedAt < 1500,
+    `连接应在取消后尽快关闭，实际关闭耗时 ${rec.closedAt === null ? 'null' : rec.closedAt - rec.startedAt}ms`);
   const after = await client.callTool({ name: 'github_get_me', arguments: {} });
   assert.ok(!after.isError);
   assert.equal(after.structuredContent.login, 'mock-user');
