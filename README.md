@@ -1,6 +1,8 @@
 
 # GitHub MCP Server
 
+> **本地改造版（2026-12-23）**：官方 `github/github-mcp-server` v2.4.2（`8cdb812`，MIT）的本地分支；改动只有两处——令牌从本机 vault 读取（`--vault-path`），补回 3 个兼容工具 `get_repo` / `list_repos` / `get_rate_limit`。构建、Host 配置、更新与回滚见 [LOCAL_NOTES.md](LOCAL_NOTES.md)。
+
 The GitHub MCP Server connects AI tools directly to GitHub's platform. This gives AI agents, assistants, and chatbots the ability to read repositories and code files, manage issues and PRs, analyze code, and automate workflows. All through natural language interactions.
 
 ### Use Cases
@@ -795,6 +797,9 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - **MCP App UI**: `ui://github-mcp-server/get-me`
   - No parameters required
 
+- **get_rate_limit** - Get GitHub API rate limits
+  - No parameters required
+
 - **get_team_members** - Get team members
   - **OAuth Challenge Scopes**: `read:org`
   - `org`: Organization login (owner) that contains the team. (string, required)
@@ -1546,6 +1551,11 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `repo`: Repository name (string, required)
   - `tag`: Tag name (e.g., 'v1.0.0') (string, required)
 
+- **get_repo** - Get repository details
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 - **get_tag** - Get tag details
   - **OAuth Challenge Scopes**: `repo`
   - `owner`: Repository owner (string, required)
@@ -1579,6 +1589,15 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
   - `repo`: Repository name (string, required)
+
+- **list_repos** - List repositories
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Optional user or organization login; omit for the authenticated user's repositories (string, optional)
+  - `owner_type`: Only with owner: auto (default), user, or organization (string, optional)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `sort`: Sort field for endpoints that support it (string, optional)
+  - `type`: Repository type filter; allowed values depend on endpoint (authenticated: all/owner/public/private/member; user: all/owner/member; org: all/public/private/forks/sources/member) (string, optional)
 
 - **list_repository_collaborators** - List repository collaborators
   - **OAuth Challenge Scopes**: `repo`
