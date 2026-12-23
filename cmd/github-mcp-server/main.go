@@ -13,6 +13,7 @@ import (
 	"github.com/github/github-mcp-server/v2/internal/ghmcp"
 	"github.com/github/github-mcp-server/v2/internal/githubapp"
 	"github.com/github/github-mcp-server/v2/internal/oauth"
+	"github.com/github/github-mcp-server/v2/internal/vault"
 	"github.com/github/github-mcp-server/v2/pkg/github"
 	ghhttp "github.com/github/github-mcp-server/v2/pkg/http"
 	ghoauth "github.com/github/github-mcp-server/v2/pkg/http/oauth"
@@ -52,6 +53,8 @@ var (
 			appPrivateKeyPath := viper.GetString("app-private-key-path")
 			appPrivateKeyInline := viper.GetString("app-private-key")
 			appAuthRequested := appID != "" || appInstallationID != "" || appPrivateKeyPath != "" || appPrivateKeyInline != ""
+			vaultPath := viper.GetString("vault-path")
+			vaultRequested := vaultPath != ""
 
 			oauthClientID := viper.GetString("oauth-client-id")
 			oauthClientSecret := viper.GetString("oauth-client-secret")
@@ -62,12 +65,21 @@ var (
 			// GITHUB_HOST=github.com (or api.github.com) still counts as the default and keeps
 			// zero-config login working. The secret tracks the id, so an explicitly provided
 			// id with no secret never picks up the baked-in secret.
-			if oauthClientID == "" && !appAuthRequested && oauth.NormalizeHost(viper.GetString("host")) == "https://github.com" {
+			if oauthClientID == "" && !appAuthRequested && !vaultRequested && oauth.NormalizeHost(viper.GetString("host")) == "https://github.com" {
 				oauthClientID = buildinfo.OAuthClientID
 				oauthClientSecret = buildinfo.OAuthClientSecret
 			}
-			if token == "" && !appAuthRequested && oauthClientID == "" {
-				return errors.New("authentication required: set GITHUB_PERSONAL_ACCESS_TOKEN, configure GitHub App auth, or pass --oauth-client-id to log in via OAuth")
+			if token == "" && !appAuthRequested && !vaultRequested && oauthClientID == "" {
+				return errors.New("authentication required: set GITHUB_PERSONAL_ACCESS_TOKEN, configure GitHub App auth, pass --oauth-client-id to log in via OAuth, or pass --vault-path / set GITHUB_VAULT_PATH")
+			}
+			if vaultRequested && token != "" {
+				return errors.New("vault authentication (--vault-path / GITHUB_VAULT_PATH) and GITHUB_PERSONAL_ACCESS_TOKEN are mutually exclusive: set only one")
+			}
+			if vaultRequested && appAuthRequested {
+				return errors.New("vault authentication and GitHub App authentication are mutually exclusive: set only one")
+			}
+			if vaultRequested && oauthClientID != "" {
+				return errors.New("vault authentication and OAuth login (--oauth-client-id) are mutually exclusive: set only one")
 			}
 			if appAuthRequested && token != "" {
 				return errors.New("GitHub App authentication and GITHUB_PERSONAL_ACCESS_TOKEN are mutually exclusive: set only one")
@@ -139,7 +151,7 @@ var (
 			// client. The requested scopes default to the standard set; high-risk
 			// scopes such as delete_repo require explicit --oauth-scopes opt-in.
 			// The requested set also filters tools needing other scopes.
-			if token == "" && !appAuthRequested {
+			if token == "" && !appAuthRequested && !vaultRequested {
 				scopes := ghoauth.DefaultScopes
 				if viper.IsSet("oauth-scopes") {
 					if err := viper.UnmarshalKey("oauth-scopes", &scopes); err != nil {
@@ -163,6 +175,10 @@ var (
 					return err
 				}
 				stdioServerConfig.TokenProvider = tokenProvider
+			}
+
+			if vaultRequested {
+				stdioServerConfig.TokenProviderWithError = vault.NewTokenProvider(vaultPath)
 			}
 
 			return ghmcp.RunStdioServer(stdioServerConfig)
@@ -270,6 +286,7 @@ func init() {
 	stdioCmd.Flags().String("app-id", "", "GitHub App ID or client ID, enabling non-interactive server-to-server authentication")
 	stdioCmd.Flags().String("app-installation-id", "", "GitHub App installation ID to mint installation access tokens for")
 	stdioCmd.Flags().String("app-private-key-path", "", "Path to the GitHub App private key (PEM). Preferred over GITHUB_APP_PRIVATE_KEY: keeps the key off the command line and out of the environment")
+	stdioCmd.Flags().String("vault-path", "", "Path to a local JSON vault containing env.GITHUB_MCP_TOKEN; the token is read from the vault on every GitHub API request (env: GITHUB_VAULT_PATH)")
 
 	// HTTP-specific flags
 	httpCmd.Flags().Int("port", 8082, "HTTP server port")
@@ -303,6 +320,7 @@ func init() {
 	_ = viper.BindPFlag("app-id", stdioCmd.Flags().Lookup("app-id"))
 	_ = viper.BindPFlag("app-installation-id", stdioCmd.Flags().Lookup("app-installation-id"))
 	_ = viper.BindPFlag("app-private-key-path", stdioCmd.Flags().Lookup("app-private-key-path"))
+	_ = viper.BindPFlag("vault-path", stdioCmd.Flags().Lookup("vault-path"))
 	_ = viper.BindPFlag("port", httpCmd.Flags().Lookup("port"))
 	_ = viper.BindPFlag("listen-host", httpCmd.Flags().Lookup("listen-host"))
 	_ = viper.BindPFlag("base-url", httpCmd.Flags().Lookup("base-url"))

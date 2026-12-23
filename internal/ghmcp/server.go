@@ -106,9 +106,10 @@ func createGitHubClients(cfg github.MCPServerConfig, apiHost utils.APIHostResolv
 					Agent:     stdioUserAgent(cfg, nil),
 				},
 			},
-			Token:         cfg.Token,
-			TokenProvider: cfg.TokenProvider,
-			AllowedHosts:  allowedHosts,
+			Token:                  cfg.Token,
+			TokenProvider:          cfg.TokenProvider,
+			TokenProviderWithError: cfg.TokenProviderWithError,
+			AllowedHosts:           allowedHosts,
 		},
 	}
 
@@ -157,10 +158,11 @@ func createGitHubClients(cfg github.MCPServerConfig, apiHost utils.APIHostResolv
 func newRESTClient(cfg github.MCPServerConfig, uaTransport *transport.UserAgentTransport, restURL, uploadURL string, allowedHosts []string) (*gogithub.Client, error) {
 	return gogithub.NewClient(
 		gogithub.WithHTTPClient(&http.Client{Transport: &transport.BearerAuthTransport{
-			Transport:     uaTransport,
-			Token:         cfg.Token,
-			TokenProvider: cfg.TokenProvider,
-			AllowedHosts:  allowedHosts,
+			Transport:              uaTransport,
+			Token:                  cfg.Token,
+			TokenProvider:          cfg.TokenProvider,
+			TokenProviderWithError: cfg.TokenProviderWithError,
+			AllowedHosts:           allowedHosts,
 		}}),
 		gogithub.WithEnterpriseURLs(restURL, uploadURL),
 	)
@@ -308,18 +310,23 @@ type StdioServerConfig struct {
 
 	// TokenProvider supplies a token for each GitHub API request.
 	TokenProvider func() string
+
+	// TokenProviderWithError supplies a token for each GitHub API request and
+	// takes precedence over TokenProvider. A returned error aborts the request
+	// before it is sent (used by the local vault token source).
+	TokenProviderWithError func() (string, error)
 }
 
 // RunStdioServer is not concurrent safe.
 func RunStdioServer(cfg StdioServerConfig) error {
 	authModes := 0
-	for _, on := range []bool{cfg.Token != "", cfg.OAuthManager != nil, cfg.TokenProvider != nil} {
+	for _, on := range []bool{cfg.Token != "", cfg.OAuthManager != nil, cfg.TokenProvider != nil, cfg.TokenProviderWithError != nil} {
 		if on {
 			authModes++
 		}
 	}
 	if authModes > 1 {
-		return fmt.Errorf("choose exactly one authentication mode: a static Token, OAuthManager, or TokenProvider")
+		return fmt.Errorf("choose exactly one authentication mode: a static Token, OAuthManager, TokenProvider, or TokenProviderWithError")
 	}
 
 	// Create app context
@@ -366,6 +373,7 @@ func RunStdioServer(cfg StdioServerConfig) error {
 	}
 
 	tokenProvider := cfg.TokenProvider
+	tokenProviderWithError := cfg.TokenProviderWithError
 	var toolHandlerMiddleware []inventory.ToolHandlerMiddleware
 	if cfg.OAuthManager != nil {
 		tokenProvider = cfg.OAuthManager.AccessToken
@@ -373,24 +381,25 @@ func RunStdioServer(cfg StdioServerConfig) error {
 	}
 
 	ghServer, err := NewStdioMCPServer(ctx, github.MCPServerConfig{
-		Version:               cfg.Version,
-		Host:                  cfg.Host,
-		Token:                 cfg.Token,
-		EnabledToolsets:       cfg.EnabledToolsets,
-		EnabledTools:          cfg.EnabledTools,
-		EnabledFeatures:       cfg.EnabledFeatures,
-		ReadOnly:              cfg.ReadOnly,
-		Translator:            t,
-		ContentWindowSize:     cfg.ContentWindowSize,
-		LockdownMode:          cfg.LockdownMode,
-		InsidersMode:          cfg.InsidersMode,
-		ExcludeTools:          cfg.ExcludeTools,
-		Logger:                logger,
-		RepoAccessTTL:         cfg.RepoAccessCacheTTL,
-		TokenScopes:           tokenScopes,
-		TokenProvider:         tokenProvider,
-		LogToolCalls:          cfg.LogToolCalls,
-		ToolHandlerMiddleware: toolHandlerMiddleware,
+		Version:                cfg.Version,
+		Host:                   cfg.Host,
+		Token:                  cfg.Token,
+		EnabledToolsets:        cfg.EnabledToolsets,
+		EnabledTools:           cfg.EnabledTools,
+		EnabledFeatures:        cfg.EnabledFeatures,
+		ReadOnly:               cfg.ReadOnly,
+		Translator:             t,
+		ContentWindowSize:      cfg.ContentWindowSize,
+		LockdownMode:           cfg.LockdownMode,
+		InsidersMode:           cfg.InsidersMode,
+		ExcludeTools:           cfg.ExcludeTools,
+		Logger:                 logger,
+		RepoAccessTTL:          cfg.RepoAccessCacheTTL,
+		TokenScopes:            tokenScopes,
+		TokenProvider:          tokenProvider,
+		TokenProviderWithError: tokenProviderWithError,
+		LogToolCalls:           cfg.LogToolCalls,
+		ToolHandlerMiddleware:  toolHandlerMiddleware,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create MCP server: %w", err)

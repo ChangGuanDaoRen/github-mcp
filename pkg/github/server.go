@@ -82,6 +82,11 @@ type MCPServerConfig struct {
 	// request instead of the static Token.
 	TokenProvider func() string
 
+	// TokenProviderWithError, when non-nil, supplies the GitHub token for each
+	// API request and takes precedence over TokenProvider. A returned error
+	// aborts the request before it is sent.
+	TokenProviderWithError func() (string, error)
+
 	// LogToolCalls enables tool completion events for this server instance.
 	// It is disabled by default. Hosted integrations with existing MCP request
 	// logging should leave it disabled to avoid duplicate telemetry.

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -15,6 +16,12 @@ type BearerAuthTransport struct {
 	// TokenProvider, when non-nil, supplies the bearer token for each request
 	// and takes precedence over Token.
 	TokenProvider func() string
+
+	// TokenProviderWithError, when non-nil, supplies the bearer token for each
+	// request and takes precedence over Token and TokenProvider. A returned
+	// error aborts the request before it is sent, so a vault failure surfaces
+	// as a local error instead of an unauthenticated 401.
+	TokenProviderWithError func() (string, error)
 
 	// AllowedHosts, when non-empty, restricts the hosts the Authorization
 	// header is attached to. The token is set only when the request host
@@ -36,7 +43,16 @@ type BearerAuthTransport struct {
 func (t *BearerAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	token := t.Token
-	if t.TokenProvider != nil {
+	if t.TokenProviderWithError != nil {
+		var err error
+		token, err = t.TokenProviderWithError()
+		if err != nil {
+			return nil, err
+		}
+		if token == "" {
+			return nil, errors.New("token provider returned an empty token")
+		}
+	} else if t.TokenProvider != nil {
 		token = t.TokenProvider()
 	}
 	if !t.hostAllowed(req.URL.Host) {
