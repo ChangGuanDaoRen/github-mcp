@@ -227,8 +227,11 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GetMe(t),
 		GetTeams(t),
 		GetTeamMembers(t),
+		GetRateLimit(t),
 
 		// Repository tools
+		GetRepo(t),
+		ListRepos(t),
 		SearchRepositories(t),
 		GetFileContents(t),
 		ListCommits(t),

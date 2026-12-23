@@ -16,9 +16,12 @@ import (
 // These tools have no suitable bundled workflow today. Add an explicit,
 // specific reason here when adding a tool without catalog coverage.
 var toolCoverageExemptions = map[string]string{
-	"add_issue_comment_reaction":                  "Reactions are optional social signals, not a workflow in the current skills.",
-	"add_issue_reaction":                          "Reactions are optional social signals, not a workflow in the current skills.",
-	"add_pull_request_review_comment_reaction":    "Reactions are optional social signals, not a workflow in the current skills.",
+	"get_rate_limit":             "Local compatibility tool: rate-limit diagnostics, not a workflow in the upstream skills.",
+	"get_repo":                   "Local compatibility tool: repository metadata lookup, not a workflow in the upstream skills.",
+	"list_repos":                 "Local compatibility tool: repository listing, not a workflow in the upstream skills.",
+	"add_issue_comment_reaction": "Reactions are optional social signals, not a workflow in the current skills.",
+	"add_issue_reaction":         "Reactions are optional social signals, not a workflow in the current skills.",
+	"add_pull_request_review_comment_reaction": "Reactions are optional social signals, not a workflow in the current skills.",
 	"create_gist":                                 "Gist lifecycle is separate from the repository workflows covered by the current catalog.",
 	"create_repository_ruleset":                   "Repository governance configuration is a distinct workflow not covered by the current catalog.",
 	"custom_properties_read":                      "Custom-property administration is a distinct governance workflow not covered by the current catalog.",
